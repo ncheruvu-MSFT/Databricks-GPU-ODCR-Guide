@@ -2,12 +2,15 @@
 
 ### Reference Guide & Step-by-Step: On-Demand Capacity Reservation (ODCR) Options
 
-> **⚠️ Important: adding ODCR to existing VMs depends on zonal vs. regional deployment**
+> **⚠️ Important: ODCR for Azure Databricks classic clusters. How the backend VMs behave**
 >
-> - **Zonal VMs:** attach the Capacity Reservation Group with the CLI (`az vm update --capacity-reservation-group ...`) **without deallocation or downtime**.
-> - **Regional VMs:** the VM must be reallocated (deallocate, associate, start), which means an outage and a risk of not getting capacity back. If the region has **no spare quota or capacity**, this can disrupt business workloads. If **additional quota is available**, build replacement VMs with the CRG attached and **swap smoothly after validating with the business**.
+> Databricks launches the cluster's VMs for you, so the supported path is to set `capacity_reservation_group` on the cluster or pool (Clusters/Instance Pools API or SDK) and **restart**. The Azure rules for the backend VMs still decide how disruptive a change is:
 >
-> 📖 Read the full walkthrough: **[Adding Capacity Reservations to Existing Azure VMs: Zonal vs. Regional](blog/odcr-existing-vms-zonal-vs-regional.md)**
+> - **Zonal VMs:** can be attached to a Capacity Reservation Group with the CLI (`az vm update --capacity-reservation-group ...`) **without deallocation**.
+> - **Regional VMs:** must be reallocated (deallocate, associate, start) or re-created. That means an outage and a risk of not getting capacity back, which can disrupt business tasks if the region has **no spare quota**.
+> - **If additional quota is available**, bring new capacity up alongside the old (for example a new cluster with the CRG) and **swap smoothly after validating with the business**.
+>
+> 📖 Read the full walkthrough: **[Using ODCR with Azure Databricks Classic Clusters: Steps, Backend VM Behavior and a Safe Cutover](blog/odcr-databricks-classic-clusters.md)**
 
 ---
 
@@ -274,7 +277,7 @@ Use this as a reminder to validate **quota + policy** before ODCR execution for 
 
 | Topic | Link |
 |---|---|
-| Adding ODCR to existing VMs: zonal vs. regional (this repo) | [blog/odcr-existing-vms-zonal-vs-regional.md](blog/odcr-existing-vms-zonal-vs-regional.md) |
+| Using ODCR with Azure Databricks classic clusters: steps, backend VM behavior, safe cutover (this repo) | [blog/odcr-databricks-classic-clusters.md](blog/odcr-databricks-classic-clusters.md) |
 | Terraform example: single-node GPU cluster with ODCR (this repo) | [examples/databricks-single-node-gpu-odcr-terraform-example.md](examples/databricks-single-node-gpu-odcr-terraform-example.md) |
 | GPU-enabled compute — Azure Databricks | https://learn.microsoft.com/en-us/azure/databricks/compute/gpu |
 | Databricks Clusters API — create | https://docs.databricks.com/api/workspace/clusters/create |

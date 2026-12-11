@@ -1,6 +1,6 @@
 # Azure Databricks Single-Node GPU with ODCR (Terraform Example)
 
-[← Back to the Azure Databricks GPU + ODCR guide](../README.md) · See also: [Adding ODCR to existing VMs: zonal vs. regional](../blog/odcr-existing-vms-zonal-vs-regional.md)
+[← Back to the Azure Databricks GPU + ODCR guide](../README.md) · See also: [Using ODCR with Azure Databricks classic clusters](../blog/odcr-databricks-classic-clusters.md)
 
 > **Illustrative Terraform template, not deployment-ready.** This README demonstrates CAF-aligned naming, a configurable Azure region, and the essential On-Demand Capacity Reservation (ODCR) binding. All other cluster settings are intentionally left as TODOs.
 
