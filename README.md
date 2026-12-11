@@ -2,6 +2,13 @@
 
 ### Reference Guide & Step-by-Step: On-Demand Capacity Reservation (ODCR) Options
 
+> **⚠️ Important: adding ODCR to existing VMs depends on zonal vs. regional deployment**
+>
+> - **Zonal VMs:** attach the Capacity Reservation Group with the CLI (`az vm update --capacity-reservation-group ...`) **without deallocation or downtime**.
+> - **Regional VMs:** the VM must be reallocated (deallocate, associate, start), which means an outage and a risk of not getting capacity back. If the region has **no spare quota or capacity**, this can disrupt business workloads. If **additional quota is available**, build replacement VMs with the CRG attached and **swap smoothly after validating with the business**.
+>
+> 📖 Read the full walkthrough: **[Adding Capacity Reservations to Existing Azure VMs: Zonal vs. Regional](blog/odcr-existing-vms-zonal-vs-regional.md)**
+
 ---
 
 ## Overview
@@ -44,19 +51,57 @@ Azure Databricks supports the following GPU instance families. Choose based on t
 
 ---
 
-## 3. ODCR and Databricks: Important Caveat
+## 3. ODCR and Databricks: Attaching a Capacity Reservation Group
 
-> **⚠️ Key Limitation**
-> Azure Databricks managed clusters do **not** expose a supported Capacity Reservation Group setting in cluster configuration/API. You cannot deterministically pin a managed Databricks cluster to a specific CRG the way you can with standalone VM/VMSS.
+> **✅ Supported, with constraints**
+> Classic Azure Databricks compute **can** launch against an Azure Capacity Reservation Group (CRG) by setting `azure_attributes.capacity_reservation_group` to the CRG resource ID. The field is available **only through the Clusters/Instance Pools API and the Databricks SDKs**. It is **not** in the compute UI.[^1][^2]
+
+Requirements and limitations:[^1][^2]
+
+- **VNet-injected workspace only.** Workspaces on the default Databricks-managed VNet cannot use a CRG.
+- **On-demand only.** Set `"availability": "ON_DEMAND_AZURE"`. Spot and serverless are not eligible.
+- **Same region** as the workspace, and a **matching VM size** (driver and workers) to the reservation.
+- **Sufficient subscription quota** for the SKU and core count. Quota and capacity are separate checks.
+- **RBAC:** grant the `databricks-login-prod` Enterprise Application these actions on the CRG:
+  - `Microsoft.Compute/capacityReservationGroups/read`
+  - `Microsoft.Compute/capacityReservationGroups/deploy/action`
+  - `Microsoft.Compute/capacityReservationGroups/capacityReservations/read`
+  - `Microsoft.Compute/capacityReservationGroups/capacityReservations/deploy/action`
+
+Example cluster fragment (use your reserved SKU for `node_type_id`; this example uses an NC-series GPU SKU):
+
+```json
+{
+  "node_type_id": "Standard_NC24ads_A100_v4",
+  "azure_attributes": {
+    "availability": "ON_DEMAND_AZURE",
+    "capacity_reservation_group": "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Compute/capacityReservationGroups/<crg-name>"
+  }
+}
+```
+
+For instance pools, set the same `capacity_reservation_group` field in the pool's `azure_attributes`. **Omitting it when editing a pool silently clears it.**[^1]
+
+📦 **Infrastructure-as-code:** see the [Terraform example for a single-node GPU cluster with ODCR](examples/databricks-single-node-gpu-odcr-terraform-example.md) (illustrative, not deployment-ready).
 
 Practical implications:
 
-- Use ODCR as regional/zonal capacity planning, not as guaranteed per-cluster pinning in managed Databricks.
+- **Verify the cluster actually draws on the reservation.** Creating a reservation proves Azure set capacity aside, not that Databricks is using it. Start a cluster and confirm the reservation's allocated instances rose by the expected node count. If it stays at zero, the usual causes are a VM size mismatch, availability not set to `ON_DEMAND_AZURE`, a Databricks-managed VNet, or missing RBAC actions.[^1]
+- **Idle reservations bill at the full VM rate.** Auto-termination stops DBU and VM charges for the cluster, but the reserved capacity keeps billing.[^1]
 - Prioritize quota + SKU availability + policy readiness for GPU families in target regions.
-- If hard pinning to a specific CRG is mandatory, use Azure IaaS design patterns (VM/VMSS), not standard managed Databricks compute.
+- Use ODCR for capacity assurance and Reserved Instances / Savings Plans for pricing. They solve different problems.[^1]
+- If the workspace cannot use VNet injection, or you need spot or serverless, a CRG is not an option. Use the Azure IaaS pattern (VM/VMSS) when you need a CRG-pinned deployment outside Databricks.
+
+> **Correction note:** An earlier revision of this guide stated that managed Databricks clusters expose no CRG setting. That was incorrect. The Azure Databricks compute configuration reference and the Azure Databricks capacity guidance cited below document `capacity_reservation_group`.
+
+[^1]: Rafia Aqil and Microsoft Cloud Architects, "Learn What to Do When You Hit Capacity in Azure Databricks!", *Analytics on Azure Blog*, Microsoft Community Hub, published Sep 1, 2026, updated Sep 18, 2026. <https://techcommunity.microsoft.com/blog/analyticsonazure/learn-what-to-do-when-you-hit-capacity-in-azure-databricks/4550550>
+[^2]: Microsoft Learn, "Compute configuration reference — Azure capacity reservation group", Azure Databricks. <https://learn.microsoft.com/en-us/azure/databricks/compute/configure#azure-capacity-reservation-group>
 
 📖 References:
+- [Learn What to Do When You Hit Capacity in Azure Databricks! — Microsoft Community Hub](https://techcommunity.microsoft.com/blog/analyticsonazure/learn-what-to-do-when-you-hit-capacity-in-azure-databricks/4550550)
+- [Azure capacity reservation group — Azure Databricks compute configuration](https://learn.microsoft.com/en-us/azure/databricks/compute/configure#azure-capacity-reservation-group)
 - [On-demand Capacity Reservation — overview](https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-overview)
+- [Demystifying On-Demand Capacity Reservations](https://techcommunity.microsoft.com/blog/azureinfrastructureblog/demystifying-on-demand-capacity-reservations/4504806)
 - [Associate a VM with a Capacity Reservation Group](https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-associate-vm)
 - [Associate a VM Scale Set with a Capacity Reservation Group](https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-associate-virtual-machine-scale-set)
 - [Databricks Cluster Create API reference](https://docs.databricks.com/api/workspace/clusters/create)
@@ -143,7 +188,7 @@ Example uses `Standard_NC24ads_A100_v4` in East US.
 >
 > **Compatibility note:** VM region, zone, and size must match a valid reservation in the target CRG.
 >
-> **Databricks note:** VM/VMSS CRG association commands apply to Azure IaaS resources, not serverless/managed Databricks cluster pinning.
+> **Databricks note:** The VM/VMSS CRG association commands in this section apply to Azure IaaS resources. To use a CRG with classic Databricks compute, set `capacity_reservation_group` through the Clusters/Instance Pools API instead (see [Section 3](#3-odcr-and-databricks-attaching-a-capacity-reservation-group)). Serverless compute cannot use a CRG.
 
 📖 References:
 - [Create a Capacity Reservation Group](https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-create)
@@ -151,7 +196,59 @@ Example uses `Standard_NC24ads_A100_v4` in East US.
 
 ---
 
-## 6. Validated CLI Findings from This Environment
+## 6. ODCR Behavior Examples for Existing VMs
+
+The following examples are for supported Azure VM and VM Scale Set scenarios. For Databricks classic compute, attach the CRG as described in [Section 3](#3-odcr-and-databricks-attaching-a-capacity-reservation-group); the reservation behavior below (quota vs. capacity, overallocation) applies to both.
+
+### Quota, Reserved Instances, and capacity are different
+
+| Condition | Expected behavior |
+|---|---|
+| You have enough GPU quota, but Azure has no matching physical capacity | The VM or reservation creation can still fail with an allocation failure. Quota is permission to use cores; it is not reserved hardware. |
+| You have a Reserved Instance or Savings Plan | The purchase can provide a discount, but it does not guarantee a hypervisor slot or improve VM startup capacity. |
+| A matching ODCR is successfully created and associated | The matching VM has access to the reserved capacity represented by that reservation. |
+| A VM is already running, but the reservation has zero allocated instances | Associating the VM can establish the CRG relationship, but the VM is not yet protected until the reservation has enough allocated capacity. |
+
+### Prefer bringing VMs online before reserving during capacity pressure
+
+When matching capacity is constrained, a reservation-first approach can fail because Azure must find unused capacity while creating the reservation. For existing VMs that are already running, the Microsoft Community Hub guidance describes a lower-risk sequence:
+
+1. **Create the CRG and reservation with capacity `0`.**
+   - This creates the reservation metadata without asking Azure to allocate new hardware.
+2. **Associate the running VM with the CRG.**
+   - A running zonal VM normally receives the association immediately without disruption.
+   - A running regional VM must be stopped and restarted for the association to take effect.
+3. **Increase the reservation capacity to cover the running VM.**
+   - Azure can use the existing VM allocation instead of first finding an unused slot.
+4. **Verify that allocated reservation capacity is not lower than the number of associated VMs that must be protected.**
+   - Overallocated CRGs serve matching VM starts on a first-come, first-served basis; not every associated VM is guaranteed a slot.
+
+Example:
+
+1. Create a reservation for four `Standard_NC16as_T4_v3` instances with capacity `0`.
+2. Associate four matching zonal VMs that are already running.
+3. Increase the reservation capacity from `0` to `4`.
+4. Confirm that all four VMs match the reservation's region, zone, and SKU and that no VM must rely on a lower reservation capacity.
+
+> **Behavioral caveat:** A regional VM must be restarted for a newly applied ODCR association to become active. A zonal VM receives the update immediately, although infrastructure-as-code provider behavior can differ; validate the planned stop/start behavior in your deployment tool before applying the change.
+
+### ODCR retry behavior
+
+If a reservation request fails because capacity is unavailable:
+
+1. Confirm quota and policy are not the blocker.
+2. Retry outside peak business hours for the target region.
+3. Try another supported zone, GPU SKU, or region.
+4. Consider bounded automation that retries at intervals, because availability can change over time.
+5. Use Azure Support for diagnosis when the failure is not clearly attributable to capacity, quota, or policy.
+
+> A support request provides visibility and troubleshooting, but support cannot create physical capacity where none exists.
+
+📖 Reference: [Demystifying On-Demand Capacity Reservations](https://techcommunity.microsoft.com/blog/azureinfrastructureblog/demystifying-on-demand-capacity-reservations/4504806)
+
+---
+
+## 7. Validated CLI Findings from This Environment
 
 - CRG + reservation + VM association flow was validated successfully with a test VM (`Standard_F1as_v7`) in Central US.
 - NC-series CR-capable SKUs were discoverable, but test deployment was blocked by:
@@ -162,12 +259,13 @@ Use this as a reminder to validate **quota + policy** before ODCR execution for 
 
 ---
 
-## 7. Recommended Next Steps
+## 8. Recommended Next Steps
 
 - Confirm target region(s) and GPU SKU(s) for workload.
 - Run SKU availability + quota checks in each target region.
 - Check policy constraints on target SKU families.
-- Proceed with compute creation if quota/policy are clear.
+- Confirm the workspace is VNet-injected if you plan to attach a CRG to Databricks compute.
+- Proceed with compute creation if quota/policy are clear, then verify the cluster draws on the reservation.
 - If blocked, request quota increase and engage governance/support as needed.
 
 ---
@@ -176,9 +274,14 @@ Use this as a reminder to validate **quota + policy** before ODCR execution for 
 
 | Topic | Link |
 |---|---|
+| Adding ODCR to existing VMs: zonal vs. regional (this repo) | [blog/odcr-existing-vms-zonal-vs-regional.md](blog/odcr-existing-vms-zonal-vs-regional.md) |
+| Terraform example: single-node GPU cluster with ODCR (this repo) | [examples/databricks-single-node-gpu-odcr-terraform-example.md](examples/databricks-single-node-gpu-odcr-terraform-example.md) |
 | GPU-enabled compute — Azure Databricks | https://learn.microsoft.com/en-us/azure/databricks/compute/gpu |
 | Databricks Clusters API — create | https://docs.databricks.com/api/workspace/clusters/create |
+| Learn What to Do When You Hit Capacity in Azure Databricks! (Microsoft Community Hub, Sep 2026) | https://techcommunity.microsoft.com/blog/analyticsonazure/learn-what-to-do-when-you-hit-capacity-in-azure-databricks/4550550 |
+| Compute configuration reference — Azure capacity reservation group | https://learn.microsoft.com/en-us/azure/databricks/compute/configure#azure-capacity-reservation-group |
 | On-demand Capacity Reservation — overview | https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-overview |
+| Demystifying On-Demand Capacity Reservations | https://techcommunity.microsoft.com/blog/azureinfrastructureblog/demystifying-on-demand-capacity-reservations/4504806 |
 | Create a Capacity Reservation Group | https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-create |
 | Associate a VM with a Capacity Reservation Group | https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-associate-vm |
 | Associate a VM Scale Set with a Capacity Reservation Group | https://learn.microsoft.com/en-us/azure/virtual-machines/capacity-reservation-associate-virtual-machine-scale-set |
@@ -187,4 +290,4 @@ Use this as a reminder to validate **quota + policy** before ODCR execution for 
 
 ---
 
-*Source: Microsoft Learn Azure Databricks GPU and Azure VM capacity reservation documentation, plus CLI validation in this subscription.*
+*Sources: Microsoft Learn Azure Databricks and Azure VM capacity reservation documentation, the Microsoft Community Hub "Learn What to Do When You Hit Capacity in Azure Databricks!" blog (Sep 2026), plus CLI validation in this subscription.*
